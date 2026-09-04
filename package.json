@@ -1,0 +1,14 @@
+{
+  "name": "es-futures-research-tool",
+  "version": "0.1.0",
+  "description": "Lokales, erklaerbares ES-Futures-Research-Tool auf Basis von ATAS-Screenshots.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test \"test/**/*.test.js\""
+  }
+}

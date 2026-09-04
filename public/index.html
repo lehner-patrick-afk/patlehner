@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ES-Futures Research Tool</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>ES-Futures Research Tool</h1>
+    <nav class="timeframe-tabs" id="timeframe-tabs">
+      <button type="button" class="tab active" data-timeframe="H4">H4</button>
+      <button type="button" class="tab" data-timeframe="M15">M15</button>
+      <button type="button" class="tab" data-timeframe="M1">M1</button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <section class="panel upload-panel">
+      <h2>Screenshot hinzufügen</h2>
+      <form id="upload-form">
+        <label>
+          Bilddatei (PNG/JPEG/WebP)
+          <input type="file" id="upload-file" accept="image/png,image/jpeg,image/webp" required />
+        </label>
+        <label>
+          Chartzeit (capturedAt)
+          <input type="datetime-local" id="upload-captured-at" step="60" required />
+        </label>
+        <label>
+          Analyse-Cutoff (optional, ≤ Chartzeit)
+          <input type="datetime-local" id="upload-analysis-cutoff" step="60" />
+        </label>
+        <label>
+          Notizen
+          <textarea id="upload-notes" rows="2"></textarea>
+        </label>
+        <button type="submit">Speichern</button>
+        <p class="hint">Instrument fest ES. Duplikate (identischer Bildinhalt) werden per Content-Hash abgelehnt.</p>
+        <p class="form-message" id="upload-message"></p>
+      </form>
+    </section>
+
+    <section class="panel list-panel">
+      <h2>Screenshots (<span id="list-timeframe">H4</span>)</h2>
+      <ul id="screenshot-list" class="screenshot-list"></ul>
+    </section>
+
+    <section class="panel detail-panel">
+      <h2>Annotation</h2>
+      <div id="detail-empty" class="hint">Screenshot links auswählen.</div>
+      <div id="detail-content" hidden>
+        <div class="meta" id="detail-meta"></div>
+
+        <div class="draw-toolbar">
+          <button type="button" class="draw-mode" data-mode="rect">Rechteck</button>
+          <button type="button" class="draw-mode" data-mode="line">Linie</button>
+          <button type="button" class="draw-mode" data-mode="point">Punkt</button>
+          <button type="button" class="draw-mode" data-mode="text">Text</button>
+          <input type="text" id="annotation-label" placeholder="Label / Text" />
+          <input type="color" id="annotation-color" value="#e11d48" />
+          <span class="hint" id="draw-hint">Modus wählen, dann im Bild zeichnen.</span>
+        </div>
+
+        <div class="image-stage" id="image-stage">
+          <img id="detail-image" alt="Screenshot" />
+          <svg id="annotation-overlay" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
+        </div>
+
+        <div class="context-form">
+          <h3>Marktkontext (nur bis Cutoff Bekanntes)</h3>
+          <label>
+            observed_until (≤ analysis_cutoff)
+            <input type="datetime-local" id="context-observed-until" step="60" />
+          </label>
+          <label>
+            Notizen
+            <textarea id="context-notes" rows="2"></textarea>
+          </label>
+          <button type="button" id="context-save">Kontext speichern</button>
+          <p class="form-message" id="context-message"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel replay-panel">
+      <h2>Replay</h2>
+      <p class="hint">Zeigt nur Screenshots, deren analysis_cutoff ≤ asOf liegt (Look-ahead-Schutz).</p>
+      <label>
+        asOf
+        <input type="datetime-local" id="replay-as-of" step="60" />
+      </label>
+      <label>
+        Timeframe
+        <select id="replay-timeframe">
+          <option value="">alle</option>
+          <option value="H4">H4</option>
+          <option value="M15">M15</option>
+          <option value="M1">M1</option>
+        </select>
+      </label>
+      <button type="button" id="replay-run">Replay anzeigen</button>
+      <ul id="replay-list" class="screenshot-list"></ul>
+    </section>
+  </main>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
