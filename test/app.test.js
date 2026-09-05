@@ -7,6 +7,8 @@ import path from 'node:path';
 import { openDatabase } from '../src/db/connection.js';
 import { Repository } from '../src/repository.js';
 import { createApp } from '../src/app.js';
+import { buildSampleChartRgba } from './helpers/sample-chart.js';
+import { encodePng } from './helpers/png-fixture.js';
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -191,5 +193,39 @@ test('GET / serves the static UI shell', async (t) => {
     assert.equal(res.status, 200);
     const html = await res.text();
     assert.match(html, /ES-Futures Research Tool/);
+  });
+});
+
+test('uploading a real chart PNG runs the chart-vision pipeline and exposes it via the API', async (t) => {
+  await withServer(t, async (baseUrl) => {
+    const { width, height, rgba } = buildSampleChartRgba();
+    const png = encodePng({ width, height, colorType: 6, rgba });
+    const imageDataUrl = `data:image/png;base64,${png.toString('base64')}`;
+
+    const createRes = await fetch(`${baseUrl}/api/screenshots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timeframe: 'H4', capturedAt: '2026-09-03T14:00:00Z', imageDataUrl }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    assert.equal(created.analysisUrl, `/api/screenshots/${created.id}/analysis`);
+
+    const analysisRes = await fetch(`${baseUrl}${created.analysisUrl}`);
+    assert.equal(analysisRes.status, 200);
+    const analysis = await analysisRes.json();
+
+    assert.equal(analysis.calibration.priceSlope, -1);
+    assert.equal(analysis.candles.length, 16);
+    assert.equal(analysis.lineTraces.length, 1);
+    assert.equal(analysis.lineTraces[0].lineType, 'vwap');
+    assert.ok(analysis.levels.length >= 1);
+    assert.ok(analysis.patterns.some((p) => p.type === 'fvg_bullish' || p.type === 'fvg_bearish'));
+
+    const frequencyRes = await fetch(`${baseUrl}/api/patterns/frequency?timeframe=H4`);
+    assert.equal(frequencyRes.status, 200);
+    const { frequency } = await frequencyRes.json();
+    assert.ok(frequency.length > 0);
+    assert.ok(frequency.every((row) => row.count >= 1));
   });
 });

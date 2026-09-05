@@ -240,4 +240,145 @@ export class Repository {
       .all(screenshotId)
       .map((row) => ({ ...row, geometry: JSON.parse(row.geometry_json) }));
   }
+
+  // --- Chart-vision engine (calibration/candles/lines/levels/patterns) ---
+  // Re-running the pipeline on the same screenshot replaces its previous
+  // output (delete-then-insert within one transaction) so results always
+  // reflect the current engine version, not a stale mix of runs.
+
+  saveChartAnalysis(screenshotId, { calibration, candles, lineTraces, levels, patterns }) {
+    const screenshot = this.getScreenshotById(screenshotId);
+    if (!screenshot) throw new Error(`Screenshot ${screenshotId} nicht gefunden.`);
+
+    runInTransaction(this.#db, () => {
+      this.#db.prepare('DELETE FROM chart_calibrations WHERE screenshot_id = ?').run(screenshotId);
+      this.#db.prepare('DELETE FROM detected_candles WHERE screenshot_id = ?').run(screenshotId);
+      this.#db.prepare('DELETE FROM detected_line_traces WHERE screenshot_id = ?').run(screenshotId);
+      this.#db.prepare('DELETE FROM detected_levels WHERE screenshot_id = ?').run(screenshotId);
+      this.#db.prepare('DELETE FROM detected_patterns WHERE screenshot_id = ?').run(screenshotId);
+
+      if (calibration) {
+        this.#db
+          .prepare(
+            `INSERT INTO chart_calibrations
+              (id, screenshot_id, engine_version, plot_left, plot_top, plot_right, plot_bottom,
+               price_slope, price_intercept, background_color_json, labels_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            newId(),
+            screenshotId,
+            calibration.engineVersion,
+            calibration.plotArea.left,
+            calibration.plotArea.top,
+            calibration.plotArea.right,
+            calibration.plotArea.bottom,
+            calibration.scale.ok ? calibration.scale.slope : null,
+            calibration.scale.ok ? calibration.scale.intercept : null,
+            JSON.stringify(calibration.backgroundColor),
+            JSON.stringify(calibration.labels)
+          );
+      }
+
+      const insertCandle = this.#db.prepare(
+        `INSERT INTO detected_candles
+          (id, screenshot_id, candle_index, is_bullish, open, high, low, close, x_center, engine_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const candle of candles ?? []) {
+        insertCandle.run(
+          newId(),
+          screenshotId,
+          candle.index,
+          candle.isBullish ? 1 : 0,
+          candle.open,
+          candle.high,
+          candle.low,
+          candle.close,
+          candle.xCenter,
+          candle.engineVersion
+        );
+      }
+
+      const insertTrace = this.#db.prepare(
+        `INSERT INTO detected_line_traces (id, screenshot_id, line_type, color_json, points_json, engine_version)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      );
+      for (const trace of lineTraces ?? []) {
+        insertTrace.run(newId(), screenshotId, trace.lineType, JSON.stringify(trace.color), JSON.stringify(trace.points), trace.engineVersion);
+      }
+
+      const insertLevel = this.#db.prepare(
+        `INSERT INTO detected_levels (id, screenshot_id, level_type, price_high, price_low, max_extent, engine_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const level of levels ?? []) {
+        insertLevel.run(newId(), screenshotId, level.levelType, level.priceHigh, level.priceLow, level.maxExtent ?? null, level.engineVersion);
+      }
+
+      const insertPattern = this.#db.prepare(
+        `INSERT INTO detected_patterns (id, screenshot_id, pattern_type, evidence_json, engine_version)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const pattern of patterns ?? []) {
+        const { type, engineVersion, ...evidence } = pattern;
+        insertPattern.run(newId(), screenshotId, type, JSON.stringify(evidence), engineVersion);
+      }
+    });
+  }
+
+  getChartAnalysis(screenshotId) {
+    const calibrationRow = this.#db
+      .prepare('SELECT * FROM chart_calibrations WHERE screenshot_id = ?')
+      .get(screenshotId);
+    const candles = this.#db
+      .prepare('SELECT * FROM detected_candles WHERE screenshot_id = ? ORDER BY candle_index ASC')
+      .all(screenshotId);
+    const lineTraces = this.#db
+      .prepare('SELECT * FROM detected_line_traces WHERE screenshot_id = ?')
+      .all(screenshotId)
+      .map((row) => ({ ...row, color: JSON.parse(row.color_json), points: JSON.parse(row.points_json) }));
+    const levels = this.#db
+      .prepare('SELECT * FROM detected_levels WHERE screenshot_id = ?')
+      .all(screenshotId);
+    const patterns = this.#db
+      .prepare('SELECT * FROM detected_patterns WHERE screenshot_id = ? ORDER BY created_at ASC')
+      .all(screenshotId)
+      .map((row) => ({ ...row, evidence: JSON.parse(row.evidence_json) }));
+
+    return {
+      calibration: calibrationRow
+        ? {
+            ...calibrationRow,
+            backgroundColor: JSON.parse(calibrationRow.background_color_json),
+            labels: JSON.parse(calibrationRow.labels_json),
+          }
+        : null,
+      candles,
+      lineTraces,
+      levels,
+      patterns,
+    };
+  }
+
+  /** Raw frequency count of each pattern type across all screenshots of a
+   * timeframe — a plain COUNT(*), nothing derived or weighted. */
+  getPatternFrequency({ timeframe } = {}) {
+    const params = [];
+    let where = '';
+    if (timeframe) {
+      where = 'WHERE s.timeframe = ?';
+      params.push(timeframe);
+    }
+    return this.#db
+      .prepare(
+        `SELECT p.pattern_type AS patternType, COUNT(*) AS count
+         FROM detected_patterns p
+         JOIN screenshots s ON s.id = p.screenshot_id
+         ${where}
+         GROUP BY p.pattern_type
+         ORDER BY count DESC`
+      )
+      .all(...params);
+  }
 }

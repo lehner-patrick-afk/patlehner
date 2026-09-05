@@ -1,37 +1,20 @@
 import * as api from './api.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const TIMEFRAMES = ['H4', 'M15', 'M1'];
 
 const state = {
-  timeframe: 'H4',
   selectedId: null,
-  selectedScreenshot: null,
-  drawMode: null,
-  dragStart: null,
 };
 
 const el = {
-  tabs: document.getElementById('timeframe-tabs'),
-  listTimeframe: document.getElementById('list-timeframe'),
-  list: document.getElementById('screenshot-list'),
-  uploadForm: document.getElementById('upload-form'),
-  uploadFile: document.getElementById('upload-file'),
-  uploadCapturedAt: document.getElementById('upload-captured-at'),
-  uploadCutoff: document.getElementById('upload-analysis-cutoff'),
-  uploadNotes: document.getElementById('upload-notes'),
-  uploadMessage: document.getElementById('upload-message'),
   detailEmpty: document.getElementById('detail-empty'),
   detailContent: document.getElementById('detail-content'),
   detailMeta: document.getElementById('detail-meta'),
+  detailStatus: document.getElementById('detail-status'),
   detailImage: document.getElementById('detail-image'),
-  overlay: document.getElementById('annotation-overlay'),
-  drawHint: document.getElementById('draw-hint'),
-  annotationLabel: document.getElementById('annotation-label'),
-  annotationColor: document.getElementById('annotation-color'),
-  contextObservedUntil: document.getElementById('context-observed-until'),
-  contextNotes: document.getElementById('context-notes'),
-  contextSave: document.getElementById('context-save'),
-  contextMessage: document.getElementById('context-message'),
+  overlay: document.getElementById('detection-overlay'),
+  evidenceList: document.getElementById('pattern-evidence-list'),
   replayAsOf: document.getElementById('replay-as-of'),
   replayTimeframe: document.getElementById('replay-timeframe'),
   replayRun: document.getElementById('replay-run'),
@@ -45,9 +28,7 @@ function localInputToIso(value) {
   return date.toISOString();
 }
 
-function isoToLocalInput(iso) {
-  if (!iso) return '';
-  const date = new Date(iso);
+function isoToLocalInput(date) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
@@ -70,19 +51,29 @@ function formatMeta(screenshot) {
   return [
     `Timeframe: ${screenshot.timeframe}`,
     `Chartzeit: ${new Date(screenshot.capturedAt).toLocaleString('de-DE')}`,
-    `Analyse-Cutoff: ${new Date(screenshot.analysisCutoff).toLocaleString('de-DE')}`,
     `Handelstag: ${screenshot.tradingDate} (ISO-Woche ${screenshot.isoYear}-W${screenshot.isoWeek})`,
-    `${screenshot.width}×${screenshot.height}px${screenshot.dimensionsAreFallback ? ' (Fallback, siehe TODO.md)' : ''}`,
-    screenshot.notes ? `Notizen: ${screenshot.notes}` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+    `${screenshot.width}×${screenshot.height}px${screenshot.dimensionsAreFallback ? ' (Fallback)' : ''}`,
+  ].join(' · ');
 }
 
-async function loadList() {
-  el.listTimeframe.textContent = state.timeframe;
-  const { screenshots } = await api.listScreenshots({ timeframe: state.timeframe });
-  el.list.innerHTML = '';
+// --- Per-timeframe columns: upload form + screenshot list + frequency ---
+
+function columnEls(timeframe) {
+  const column = document.querySelector(`.timeframe-column[data-timeframe="${timeframe}"]`);
+  return {
+    form: column.querySelector('.upload-form'),
+    file: column.querySelector('.upload-file'),
+    capturedAt: column.querySelector('.upload-captured-at'),
+    message: column.querySelector('.upload-message'),
+    list: column.querySelector('.screenshot-list'),
+    frequencyList: column.querySelector('.pattern-frequency .frequency-list'),
+  };
+}
+
+async function loadList(timeframe) {
+  const { list } = columnEls(timeframe);
+  const { screenshots } = await api.listScreenshots({ timeframe });
+  list.innerHTML = '';
   for (const screenshot of screenshots) {
     const li = document.createElement('li');
     li.className = 'screenshot-item';
@@ -95,231 +86,213 @@ async function loadList() {
       </div>
     `;
     li.addEventListener('click', () => selectScreenshot(screenshot.id));
-    el.list.appendChild(li);
+    list.appendChild(li);
   }
 }
 
-async function selectScreenshot(id) {
-  state.selectedId = id;
-  const screenshot = await api.getScreenshot(id);
-  state.selectedScreenshot = screenshot;
-  el.detailEmpty.hidden = true;
-  el.detailContent.hidden = false;
-  el.detailMeta.textContent = formatMeta(screenshot);
-  el.detailImage.src = screenshot.imageUrl;
-  el.contextObservedUntil.value = screenshot.marketContext
-    ? isoToLocalInput(screenshot.marketContext.observedUntil)
-    : isoToLocalInput(screenshot.analysisCutoff);
-  el.contextNotes.value = screenshot.marketContext?.notes ?? '';
-  setMessage(el.contextMessage, '', '');
-  renderAnnotations(screenshot.annotations);
-  await loadList();
+const PATTERN_LABELS = {
+  fvg_bullish: 'FVG (bullisch)',
+  fvg_bearish: 'FVG (bärisch)',
+  level_reaction_vwap: 'Reaktion an VWAP',
+  level_reaction_volume_zone: 'Reaktion an Volumenzone',
+};
+
+async function loadFrequency(timeframe) {
+  const { frequencyList } = columnEls(timeframe);
+  const { frequency } = await api.getPatternFrequency(timeframe);
+  frequencyList.innerHTML = '';
+  if (frequency.length === 0) {
+    frequencyList.innerHTML = '<li class="hint">Noch keine Muster erkannt.</li>';
+    return;
+  }
+  for (const row of frequency) {
+    const li = document.createElement('li');
+    const label = PATTERN_LABELS[row.patternType] ?? row.patternType;
+    li.innerHTML = `<span>${label}</span><span class="count">${row.count}×</span>`;
+    frequencyList.appendChild(li);
+  }
 }
+
+async function refreshColumn(timeframe) {
+  await Promise.all([loadList(timeframe), loadFrequency(timeframe)]);
+}
+
+async function handleUploadSubmit(timeframe, evt) {
+  evt.preventDefault();
+  const { file, capturedAt, message, form } = columnEls(timeframe);
+  setMessage(message, '', '');
+  try {
+    if (!file.files[0]) throw new Error('Bitte eine Bilddatei wählen.');
+    const capturedAtIso = localInputToIso(capturedAt.value);
+    if (!capturedAtIso) throw new Error('Chartzeit ist erforderlich.');
+    const imageDataUrl = await fileToDataUrl(file.files[0]);
+
+    const screenshot = await api.createScreenshot({ timeframe, capturedAt: capturedAtIso, imageDataUrl });
+
+    setMessage(message, 'Gespeichert, automatische Analyse gelaufen.', 'success');
+    form.reset();
+    capturedAt.value = isoToLocalInput(new Date());
+    await refreshColumn(timeframe);
+    await selectScreenshot(screenshot.id);
+  } catch (error) {
+    setMessage(message, error.message, 'error');
+  }
+}
+
+// --- Detail view: selected screenshot + its automatic analysis overlay ---
 
 function clearOverlay() {
   while (el.overlay.firstChild) el.overlay.removeChild(el.overlay.firstChild);
 }
 
-function shapeElement({ shapeType, geometry, color, label }) {
-  if (shapeType === 'rect') {
-    const rect = document.createElementNS(SVG_NS, 'rect');
-    rect.setAttribute('x', geometry.x);
-    rect.setAttribute('y', geometry.y);
-    rect.setAttribute('width', geometry.w);
-    rect.setAttribute('height', geometry.h);
-    rect.setAttribute('fill', 'none');
-    rect.setAttribute('stroke', color);
-    rect.setAttribute('stroke-width', '2');
-    rect.setAttribute('vector-effect', 'non-scaling-stroke');
-    return rect;
-  }
-  if (shapeType === 'line') {
-    const line = document.createElementNS(SVG_NS, 'line');
-    line.setAttribute('x1', geometry.x1);
-    line.setAttribute('y1', geometry.y1);
-    line.setAttribute('x2', geometry.x2);
-    line.setAttribute('y2', geometry.y2);
-    line.setAttribute('stroke', color);
-    line.setAttribute('stroke-width', '2');
-    line.setAttribute('vector-effect', 'non-scaling-stroke');
-    return line;
-  }
-  if (shapeType === 'point') {
-    const circle = document.createElementNS(SVG_NS, 'circle');
-    circle.setAttribute('cx', geometry.x);
-    circle.setAttribute('cy', geometry.y);
-    circle.setAttribute('r', '0.006');
-    circle.setAttribute('fill', color);
-    return circle;
-  }
-  const text = document.createElementNS(SVG_NS, 'text');
-  text.setAttribute('x', geometry.x);
-  text.setAttribute('y', geometry.y);
-  text.setAttribute('fill', color);
-  text.setAttribute('font-size', '0.018');
-  text.textContent = label ?? '';
-  return text;
+function svgEl(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  return node;
 }
 
-function renderAnnotations(annotations) {
+function formatPrice(value) {
+  return Number.isFinite(value) ? value.toFixed(2) : '–';
+}
+
+function formatEvidence(pattern) {
+  switch (pattern.type) {
+    case 'fvg_bullish':
+    case 'fvg_bearish':
+      return `${PATTERN_LABELS[pattern.type]}: Kerze ${pattern.candleIndexStart}→${pattern.candleIndexEnd}, Bereich ${formatPrice(pattern.priceLow)}–${formatPrice(pattern.priceHigh)}`;
+    case 'level_reaction_vwap':
+      return `${PATTERN_LABELS[pattern.type]}: Kerze ${pattern.candleIndex}, Richtung ${pattern.direction === 'up' ? 'aufwärts' : 'abwärts'}, Level ${formatPrice(pattern.level)}, Bewegung danach ${formatPrice(pattern.movedAwayBy)}`;
+    case 'level_reaction_volume_zone':
+      return `${PATTERN_LABELS[pattern.type]}: Kerze ${pattern.candleIndex}, Richtung ${pattern.direction === 'up' ? 'aufwärts' : 'abwärts'}, Zone ${formatPrice(pattern.zonePriceLow)}–${formatPrice(pattern.zonePriceHigh)}`;
+    default:
+      return `${pattern.type}: ${JSON.stringify(pattern)}`;
+  }
+}
+
+function renderDetection(screenshot, analysis) {
   clearOverlay();
-  for (const annotation of annotations) {
-    el.overlay.appendChild(shapeElement(annotation));
-    if (annotation.shapeType !== 'text' && annotation.label) {
-      const label = document.createElementNS(SVG_NS, 'text');
-      const anchor = annotation.geometry;
-      label.setAttribute('x', anchor.x ?? anchor.x1);
-      label.setAttribute('y', Math.max((anchor.y ?? anchor.y1) - 0.012, 0.02));
-      label.setAttribute('fill', annotation.color);
-      label.setAttribute('font-size', '0.016');
-      label.textContent = annotation.label;
-      el.overlay.appendChild(label);
-    }
-  }
-}
+  el.evidenceList.innerHTML = '';
 
-function overlayPoint(evt) {
-  const rect = el.overlay.getBoundingClientRect();
-  const x = Math.min(Math.max((evt.clientX - rect.left) / rect.width, 0), 1);
-  const y = Math.min(Math.max((evt.clientY - rect.top) / rect.height, 0), 1);
-  return { x, y };
-}
-
-async function submitAnnotation(shapeType, geometry) {
-  if (!state.selectedId) return;
-  const label = el.annotationLabel.value.trim() || null;
-  const color = el.annotationColor.value;
-  if (shapeType === 'text' && !label) {
-    setMessage(el.drawHint, 'Für Text-Annotationen ein Label eingeben.', 'error');
+  const calibrationOk = analysis.calibration && Number.isFinite(analysis.calibration.priceSlope);
+  if (!screenshot.mimeType || screenshot.mimeType !== 'image/png') {
+    setMessage(el.detailStatus, 'Automatische Analyse ist bisher nur für PNG implementiert.', '');
     return;
   }
-  await api.addAnnotation(state.selectedId, { shapeType, geometry, label, color });
-  const screenshot = await api.getScreenshot(state.selectedId);
-  state.selectedScreenshot = screenshot;
-  renderAnnotations(screenshot.annotations);
-}
-
-let previewEl = null;
-
-function setDrawMode(mode) {
-  state.drawMode = mode;
-  for (const button of document.querySelectorAll('.draw-mode')) {
-    button.classList.toggle('active', button.dataset.mode === mode);
+  if (!calibrationOk) {
+    setMessage(el.detailStatus, 'Preisachse konnte nicht automatisch gelesen werden — keine Analyse möglich.', 'error');
+    return;
   }
-  el.drawHint.textContent = mode
-    ? `Modus: ${mode}. Im Bild klicken${mode === 'rect' || mode === 'line' ? '/ziehen' : ''}.`
-    : 'Modus wählen, dann im Bild zeichnen.';
-}
+  if (analysis.candles.length === 0) {
+    setMessage(el.detailStatus, 'Kerzen konnten nicht automatisch erkannt werden.', 'error');
+    return;
+  }
+  setMessage(
+    el.detailStatus,
+    `${analysis.candles.length} Kerzen erkannt · ${analysis.patterns.length} Muster gefunden.`,
+    'success'
+  );
 
-function initOverlayInteraction() {
-  el.overlay.addEventListener('pointerdown', (evt) => {
-    if (!state.drawMode || !state.selectedId) return;
-    const point = overlayPoint(evt);
-    if (state.drawMode === 'point') {
-      submitAnnotation('point', point);
-      return;
+  const { width, height } = screenshot;
+  const normX = (x) => x / width;
+  const normY = (y) => y / height;
+  const yForPrice = (price) => (price - analysis.calibration.priceIntercept) / analysis.calibration.priceSlope;
+  const candleByIndex = new Map(analysis.candles.map((c) => [c.index, c]));
+
+  for (const level of analysis.levels) {
+    const yTop = normY(yForPrice(level.priceHigh));
+    const yBottom = normY(yForPrice(level.priceLow));
+    el.overlay.appendChild(
+      svgEl('rect', {
+        x: 0,
+        y: yTop,
+        width: 1,
+        height: Math.max(yBottom - yTop, 0.002),
+        fill: 'rgba(96, 165, 250, 0.18)',
+        stroke: 'rgba(96, 165, 250, 0.6)',
+        'stroke-width': '1',
+        'vector-effect': 'non-scaling-stroke',
+      })
+    );
+  }
+
+  for (const trace of analysis.lineTraces) {
+    const points = trace.points
+      .filter((p) => p.y !== null)
+      .map((p) => `${normX(p.x)},${normY(p.y)}`)
+      .join(' ');
+    if (points) {
+      el.overlay.appendChild(
+        svgEl('polyline', {
+          points,
+          fill: 'none',
+          stroke: `rgb(${trace.color.join(',')})`,
+          'stroke-width': '2',
+          'vector-effect': 'non-scaling-stroke',
+        })
+      );
     }
-    if (state.drawMode === 'text') {
-      submitAnnotation('text', point);
-      return;
+  }
+
+  for (const pattern of analysis.patterns) {
+    if (pattern.type === 'fvg_bullish' || pattern.type === 'fvg_bearish') {
+      const startCandle = candleByIndex.get(pattern.candleIndexStart);
+      const endCandle = candleByIndex.get(pattern.candleIndexEnd);
+      if (!startCandle || !endCandle) continue;
+      const x1 = normX(startCandle.xCenter);
+      const x2 = normX(endCandle.xCenter);
+      const yTop = normY(yForPrice(pattern.priceHigh));
+      const yBottom = normY(yForPrice(pattern.priceLow));
+      const color = pattern.type === 'fvg_bullish' ? '74, 222, 128' : '248, 113, 113';
+      el.overlay.appendChild(
+        svgEl('rect', {
+          x: Math.min(x1, x2),
+          y: yTop,
+          width: Math.max(Math.abs(x2 - x1), 0.004),
+          height: Math.max(yBottom - yTop, 0.004),
+          fill: `rgba(${color}, 0.22)`,
+          stroke: `rgb(${color})`,
+          'stroke-width': '1.5',
+          'vector-effect': 'non-scaling-stroke',
+        })
+      );
+    } else if (pattern.type === 'level_reaction_vwap' || pattern.type === 'level_reaction_volume_zone') {
+      const candle = candleByIndex.get(pattern.candleIndex);
+      if (!candle) continue;
+      const color = pattern.direction === 'up' ? '74, 222, 128' : '248, 113, 113';
+      el.overlay.appendChild(
+        svgEl('circle', {
+          cx: normX(candle.xCenter),
+          cy: normY(yForPrice(pattern.level ?? (pattern.zonePriceHigh + pattern.zonePriceLow) / 2)),
+          r: 0.008,
+          fill: `rgb(${color})`,
+        })
+      );
     }
-    state.dragStart = point;
-    previewEl = document.createElementNS(SVG_NS, state.drawMode === 'rect' ? 'rect' : 'line');
-    previewEl.setAttribute('stroke', el.annotationColor.value);
-    previewEl.setAttribute('stroke-width', '2');
-    previewEl.setAttribute('stroke-dasharray', '0.01,0.008');
-    previewEl.setAttribute('vector-effect', 'non-scaling-stroke');
-    if (state.drawMode === 'rect') previewEl.setAttribute('fill', 'none');
-    el.overlay.appendChild(previewEl);
-  });
+  }
 
-  el.overlay.addEventListener('pointermove', (evt) => {
-    if (!state.dragStart || !previewEl) return;
-    const point = overlayPoint(evt);
-    if (state.drawMode === 'rect') {
-      const x = Math.min(state.dragStart.x, point.x);
-      const y = Math.min(state.dragStart.y, point.y);
-      previewEl.setAttribute('x', x);
-      previewEl.setAttribute('y', y);
-      previewEl.setAttribute('width', Math.abs(point.x - state.dragStart.x));
-      previewEl.setAttribute('height', Math.abs(point.y - state.dragStart.y));
-    } else if (state.drawMode === 'line') {
-      previewEl.setAttribute('x1', state.dragStart.x);
-      previewEl.setAttribute('y1', state.dragStart.y);
-      previewEl.setAttribute('x2', point.x);
-      previewEl.setAttribute('y2', point.y);
+  if (analysis.patterns.length === 0) {
+    el.evidenceList.innerHTML = '<li class="hint">Keine Muster erkannt.</li>';
+  } else {
+    for (const pattern of analysis.patterns) {
+      const li = document.createElement('li');
+      li.textContent = formatEvidence(pattern);
+      el.evidenceList.appendChild(li);
     }
-  });
-
-  el.overlay.addEventListener('pointerup', async (evt) => {
-    if (!state.dragStart) return;
-    const point = overlayPoint(evt);
-    const start = state.dragStart;
-    state.dragStart = null;
-    if (previewEl) {
-      previewEl.remove();
-      previewEl = null;
-    }
-    if (state.drawMode === 'rect') {
-      const geometry = {
-        x: Math.min(start.x, point.x),
-        y: Math.min(start.y, point.y),
-        w: Math.abs(point.x - start.x),
-        h: Math.abs(point.y - start.y),
-      };
-      if (geometry.w < 0.003 || geometry.h < 0.003) return;
-      await submitAnnotation('rect', geometry);
-    } else if (state.drawMode === 'line') {
-      const geometry = { x1: start.x, y1: start.y, x2: point.x, y2: point.y };
-      if (Math.hypot(geometry.x2 - geometry.x1, geometry.y2 - geometry.y1) < 0.003) return;
-      await submitAnnotation('line', geometry);
-    }
-  });
-}
-
-async function handleUploadSubmit(evt) {
-  evt.preventDefault();
-  setMessage(el.uploadMessage, '', '');
-  try {
-    const file = el.uploadFile.files[0];
-    if (!file) throw new Error('Bitte eine Bilddatei wählen.');
-    const capturedAt = localInputToIso(el.uploadCapturedAt.value);
-    if (!capturedAt) throw new Error('Chartzeit ist erforderlich.');
-    const analysisCutoff = localInputToIso(el.uploadCutoff.value);
-    const imageDataUrl = await fileToDataUrl(file);
-
-    const screenshot = await api.createScreenshot({
-      timeframe: state.timeframe,
-      capturedAt,
-      analysisCutoff: analysisCutoff ?? undefined,
-      notes: el.uploadNotes.value.trim() || undefined,
-      imageDataUrl,
-    });
-
-    setMessage(el.uploadMessage, 'Gespeichert.', 'success');
-    el.uploadForm.reset();
-    await loadList();
-    await selectScreenshot(screenshot.id);
-  } catch (error) {
-    setMessage(el.uploadMessage, error.message, 'error');
   }
 }
 
-async function handleContextSave() {
-  if (!state.selectedId) return;
-  setMessage(el.contextMessage, '', '');
-  try {
-    const observedUntil = localInputToIso(el.contextObservedUntil.value);
-    if (!observedUntil) throw new Error('observed_until ist erforderlich.');
-    await api.upsertContext(state.selectedId, {
-      observedUntil,
-      notes: el.contextNotes.value.trim() || undefined,
-    });
-    setMessage(el.contextMessage, 'Kontext gespeichert.', 'success');
-  } catch (error) {
-    setMessage(el.contextMessage, error.message, 'error');
-  }
+async function selectScreenshot(id) {
+  state.selectedId = id;
+  const [screenshot, analysis] = await Promise.all([api.getScreenshot(id), api.getAnalysis(id)]);
+  el.detailEmpty.hidden = true;
+  el.detailContent.hidden = false;
+  el.detailMeta.textContent = formatMeta(screenshot);
+  el.detailImage.src = screenshot.imageUrl;
+  renderDetection(screenshot, analysis);
+  await Promise.all(TIMEFRAMES.map((tf) => loadList(tf)));
 }
+
+// --- Replay ---
 
 async function handleReplayRun() {
   const asOf = localInputToIso(el.replayAsOf.value);
@@ -349,41 +322,17 @@ async function handleReplayRun() {
   }
 }
 
-function initTabs() {
-  el.tabs.addEventListener('click', async (evt) => {
-    const button = evt.target.closest('.tab');
-    if (!button) return;
-    state.timeframe = button.dataset.timeframe;
-    for (const tab of el.tabs.querySelectorAll('.tab')) {
-      tab.classList.toggle('active', tab === button);
-    }
-    await loadList();
-  });
-}
-
-function initDrawToolbar() {
-  for (const button of document.querySelectorAll('.draw-mode')) {
-    button.addEventListener('click', () => {
-      setDrawMode(state.drawMode === button.dataset.mode ? null : button.dataset.mode);
-    });
-  }
-}
-
-function setDefaultDateTimeInputs() {
-  const now = isoToLocalInput(new Date().toISOString());
-  el.uploadCapturedAt.value = now;
-  el.replayAsOf.value = now;
-}
-
 function init() {
-  initTabs();
-  initDrawToolbar();
-  initOverlayInteraction();
-  el.uploadForm.addEventListener('submit', handleUploadSubmit);
-  el.contextSave.addEventListener('click', handleContextSave);
+  const now = new Date();
+  for (const timeframe of TIMEFRAMES) {
+    const { form, capturedAt } = columnEls(timeframe);
+    capturedAt.value = isoToLocalInput(now);
+    form.addEventListener('submit', (evt) => handleUploadSubmit(timeframe, evt));
+  }
+  el.replayAsOf.value = isoToLocalInput(now);
   el.replayRun.addEventListener('click', handleReplayRun);
-  setDefaultDateTimeInputs();
-  loadList();
+
+  Promise.all(TIMEFRAMES.map((tf) => refreshColumn(tf)));
 }
 
 init();

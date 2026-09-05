@@ -4,6 +4,8 @@ Ein lokales, erklärbares ES-Futures-Research-Tool, das ATAS-Screenshots schritt
 
 Läuft komplett lokal auf `127.0.0.1`, ohne npm-Abhängigkeiten, mit SQLite und einer Browser-UI ohne Build-Schritt.
 
+Jeder hochgeladene PNG-Screenshot wird automatisch analysiert: Preisachse kalibrieren, Kerzen aus den Pixeln extrahieren, die im Chart bereits gezeichnete VWAP-Linie und Volumenprofil-Fläche auslesen, daraus FVGs und mechanische Level-Reaktionen erkennen — mit echter Häufigkeitszählung, ohne erfundene Scores. Details und aktuelle Grenzen (nur PNG, Kalibrierung bisher nur gegen synthetische Testcharts verifiziert) stehen in [`CLAUDE.md`](./CLAUDE.md) und [`TODO.md`](./TODO.md).
+
 ## Voraussetzung
 
 [Node.js](https://nodejs.org/) 24 LTS oder neuer — wird für `node:sqlite` benötigt.

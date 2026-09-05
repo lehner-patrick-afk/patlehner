@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeImageDataUrl, ImageValidationError } from './domain/image.js';
+import { decodePng } from './domain/png.js';
+import { analyzeChartImage } from './domain/chart-analysis.js';
 import { buildAnnotatedSvg } from './annotation-svg.js';
 import { DuplicateScreenshotError, LookAheadViolationError } from './repository.js';
 
@@ -98,6 +100,7 @@ function toScreenshotDto(row) {
     isoWeek: row.iso_week,
     imageUrl: `/api/screenshots/${row.id}/image`,
     annotatedSvgUrl: `/api/screenshots/${row.id}/annotated.svg`,
+    analysisUrl: `/api/screenshots/${row.id}/analysis`,
   };
 }
 
@@ -159,6 +162,10 @@ export function createApp({ repository, config }) {
         handleReplay(res, url);
         return;
       }
+      if (req.method === 'GET' && pathname === '/api/patterns/frequency') {
+        handlePatternFrequency(res, url);
+        return;
+      }
 
       const screenshotMatch = pathname.match(/^\/api\/screenshots\/([^/]+)(\/.*)?$/);
       if (screenshotMatch) {
@@ -185,6 +192,10 @@ export function createApp({ repository, config }) {
         }
         if (req.method === 'PUT' && subPath === '/context') {
           await handleUpsertContext(req, res, id);
+          return;
+        }
+        if (req.method === 'GET' && subPath === '/analysis') {
+          handleGetAnalysis(res, id);
           return;
         }
       }
@@ -253,6 +264,20 @@ export function createApp({ repository, config }) {
         throw new HttpError(409, error.message);
       }
       throw error;
+    }
+
+    // Best-effort: an image whose automatic chart-vision analysis fails
+    // (unsupported format, unreadable axis, ...) still gets stored — the
+    // core function is saving the screenshot, analysis is an enhancement
+    // layered on top. Only PNG pixel decoding is implemented so far.
+    if (decoded.mime === 'image/png') {
+      try {
+        const image = decodePng(decoded.buffer);
+        const analysis = analyzeChartImage(image);
+        repository.saveChartAnalysis(screenshotId, analysis);
+      } catch (error) {
+        console.error(`Chart-Analyse fehlgeschlagen für Screenshot ${screenshotId}:`, error);
+      }
     }
 
     sendJson(res, 201, toScreenshotDto(repository.getScreenshotById(screenshotId)));
@@ -392,5 +417,59 @@ export function createApp({ repository, config }) {
       throw error;
     }
     sendJson(res, 200, repository.getMarketContext(id));
+  }
+
+  function handleGetAnalysis(res, id) {
+    const row = repository.getScreenshotById(id);
+    if (!row) throw new HttpError(404, 'Screenshot nicht gefunden.');
+    const analysis = repository.getChartAnalysis(id);
+
+    sendJson(res, 200, {
+      calibration: analysis.calibration
+        ? {
+            engineVersion: analysis.calibration.engine_version,
+            plotArea: {
+              left: analysis.calibration.plot_left,
+              top: analysis.calibration.plot_top,
+              right: analysis.calibration.plot_right,
+              bottom: analysis.calibration.plot_bottom,
+            },
+            priceSlope: analysis.calibration.price_slope,
+            priceIntercept: analysis.calibration.price_intercept,
+            backgroundColor: analysis.calibration.backgroundColor,
+            labels: analysis.calibration.labels,
+          }
+        : null,
+      candles: analysis.candles.map((c) => ({
+        index: c.candle_index,
+        isBullish: Boolean(c.is_bullish),
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        xCenter: c.x_center,
+      })),
+      lineTraces: analysis.lineTraces.map((t) => ({ lineType: t.line_type, color: t.color, points: t.points })),
+      levels: analysis.levels.map((l) => ({
+        levelType: l.level_type,
+        priceHigh: l.price_high,
+        priceLow: l.price_low,
+        maxExtent: l.max_extent,
+      })),
+      patterns: analysis.patterns.map((p) => ({
+        type: p.pattern_type,
+        engineVersion: p.engine_version,
+        ...p.evidence,
+      })),
+    });
+  }
+
+  function handlePatternFrequency(res, url) {
+    const timeframe = url.searchParams.get('timeframe') || undefined;
+    if (timeframe && !TIMEFRAMES.has(timeframe)) {
+      throw new HttpError(400, 'timeframe muss H4, M15 oder M1 sein.');
+    }
+    const frequency = repository.getPatternFrequency({ timeframe });
+    sendJson(res, 200, { frequency });
   }
 }

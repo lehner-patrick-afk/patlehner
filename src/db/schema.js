@@ -162,8 +162,86 @@ CREATE TABLE IF NOT EXISTS invalidations (
 );
 `;
 
+// Automatic chart-vision engine (calibration -> candles -> lines/levels ->
+// patterns). Kept as its own set of "detected_*" tables, separate from the
+// zones/patterns/pattern_occurrences tables above: those are reserved for
+// the future manually-confirmed-zone workflow described in
+// ARCHITECTURE.md, with its own outcome-tracking shape. Every table here
+// carries engine_version per rule #2 (version each engine, store raw
+// evidence) and holds only mechanically detected values — no scores.
+export const CHART_VISION_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS chart_calibrations (
+  id TEXT PRIMARY KEY,
+  screenshot_id TEXT NOT NULL UNIQUE REFERENCES screenshots(id),
+  engine_version INTEGER NOT NULL,
+  plot_left INTEGER NOT NULL,
+  plot_top INTEGER NOT NULL,
+  plot_right INTEGER NOT NULL,
+  plot_bottom INTEGER NOT NULL,
+  price_slope REAL NOT NULL,
+  price_intercept REAL NOT NULL,
+  background_color_json TEXT NOT NULL,
+  labels_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS detected_candles (
+  id TEXT PRIMARY KEY,
+  screenshot_id TEXT NOT NULL REFERENCES screenshots(id),
+  candle_index INTEGER NOT NULL,
+  is_bullish INTEGER NOT NULL,
+  open REAL NOT NULL,
+  high REAL NOT NULL,
+  low REAL NOT NULL,
+  close REAL NOT NULL,
+  x_center REAL NOT NULL,
+  engine_version INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (screenshot_id, candle_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_detected_candles_screenshot ON detected_candles(screenshot_id);
+
+CREATE TABLE IF NOT EXISTS detected_line_traces (
+  id TEXT PRIMARY KEY,
+  screenshot_id TEXT NOT NULL REFERENCES screenshots(id),
+  line_type TEXT NOT NULL,
+  color_json TEXT NOT NULL,
+  points_json TEXT NOT NULL,
+  engine_version INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (screenshot_id, line_type)
+);
+
+CREATE TABLE IF NOT EXISTS detected_levels (
+  id TEXT PRIMARY KEY,
+  screenshot_id TEXT NOT NULL REFERENCES screenshots(id),
+  level_type TEXT NOT NULL,
+  price_high REAL NOT NULL,
+  price_low REAL NOT NULL,
+  max_extent REAL,
+  engine_version INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_detected_levels_screenshot ON detected_levels(screenshot_id);
+
+CREATE TABLE IF NOT EXISTS detected_patterns (
+  id TEXT PRIMARY KEY,
+  screenshot_id TEXT NOT NULL REFERENCES screenshots(id),
+  pattern_type TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  engine_version INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_detected_patterns_screenshot ON detected_patterns(screenshot_id);
+CREATE INDEX IF NOT EXISTS idx_detected_patterns_type ON detected_patterns(pattern_type);
+`;
+
 export function migrate(db) {
   db.exec(SCHEMA_SQL);
+  db.exec(CHART_VISION_SCHEMA_SQL);
   const row = db.prepare('SELECT version FROM schema_meta LIMIT 1').get();
   if (!row) {
     db.prepare('INSERT INTO schema_meta (version) VALUES (?)').run(SCHEMA_VERSION);

@@ -28,20 +28,15 @@ export function getScreenshot(id) {
   return requestJson(`/api/screenshots/${id}`);
 }
 
-export function addAnnotation(id, payload) {
-  return requestJson(`/api/screenshots/${id}/annotations`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+export function getAnalysis(id) {
+  return requestJson(`/api/screenshots/${id}/analysis`);
 }
 
-export function upsertContext(id, payload) {
-  return requestJson(`/api/screenshots/${id}/context`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+export function getPatternFrequency(timeframe) {
+  const params = new URLSearchParams();
+  if (timeframe) params.set('timeframe', timeframe);
+  const query = params.toString();
+  return requestJson(`/api/patterns/frequency${query ? `?${query}` : ''}`);
 }
 
 export function replay({ asOf, timeframe } = {}) {
